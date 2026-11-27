@@ -31,6 +31,7 @@ Panel {
   readonly property var providers: usage.subscribedProviders
 
   property bool cursorActive: false
+  property string activeTab: "overview"
 
   // Countdowns and "last updated" ages read this instead of Date.now() so the
   // panel keeps telling the truth while it sits open.
@@ -227,6 +228,7 @@ Panel {
 
   function refreshNow() {
     usage.refreshAll(true)
+    if (activeTab === "usage") usage.refreshWindows(true)
   }
 
   // ------------------------------------------------------------ adding
@@ -1148,9 +1150,62 @@ Panel {
             width: column.width
           }
 
+          // ---------- Tab switcher: Overview | Usage ----------
+          Row {
+            visible: root.addStage === "" && !root.blankSlate
+            width: column.width
+            spacing: Style.space(16)
+
+            Repeater {
+              model: [
+                { id: "overview", label: "Overview" },
+                { id: "usage", label: "Usage" }
+              ]
+
+              Item {
+                id: tabBtn
+                required property var modelData
+                readonly property bool selected: root.activeTab === modelData.id
+                width: tabText.implicitWidth
+                height: tabText.implicitHeight + Style.space(6)
+
+                Text {
+                  id: tabText
+                  textFormat: Text.PlainText
+                  text: tabBtn.modelData.label
+                  color: tabBtn.selected || tabArea.containsMouse ? root.foreground : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  font.bold: tabBtn.selected
+                }
+
+                Rectangle {
+                  visible: tabBtn.selected
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.bottom: parent.bottom
+                  height: Style.space(2)
+                  radius: height / 2
+                  color: Commons.Color.accent
+                }
+
+                MouseArea {
+                  id: tabArea
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    root.activeTab = tabBtn.modelData.id
+                    if (root.activeTab === "usage") usage.refreshWindows(false)
+                  }
+                }
+              }
+            }
+          }
+
           Repeater {
             id: providerSections
-            model: root.addStage === "" ? root.providers : []
+            model: root.addStage === "" && root.activeTab === "overview" ? root.providers : []
 
             ProviderSection {
               required property var modelData
@@ -1159,6 +1214,16 @@ Panel {
               provider: modelData
               providerIndex: index
             }
+          }
+
+          UsageTab {
+            visible: root.addStage === "" && !root.blankSlate && root.activeTab === "usage"
+            width: column.width
+            windowsData: usage.windowsData
+            loading: usage.windowsLoading
+            foreground: root.foreground
+            dimForeground: root.dim
+            fontFamily: root.fontFamily
           }
 
           Text {

@@ -129,6 +129,41 @@ class TestMtdSpend(unittest.TestCase):
     for block in text_blocks:
       self.assertIn("textFormat: Text.PlainText", block)
 
+    usage_tab = (REPO_ROOT / "UsageTab.qml").read_text(encoding="utf-8")
+    tab_texts = re.findall(r"\bText\s*\{[^}]*\}", usage_tab, flags=re.S)
+    self.assertGreaterEqual(len(tab_texts), 10)
+    for block in tab_texts:
+      self.assertIn("textFormat: Text.PlainText", block)
+
+  def test_build_windows_aggregates_all_six_windows(self) -> None:
+    from datetime import date
+    with tempfile.TemporaryDirectory() as tmp:
+      cache = Path(tmp) / "omarchy" / "agent-usage"
+      cache.mkdir(parents=True)
+      (cache / "codex-rollouts-test.json").write_text(
+        json.dumps({
+          "files": {
+            "r1": {
+              "provider": "openai",
+              "days": {
+                "2026-11-27": {"gpt-6.1-sol": [1_000_000, 100_000, 0, 0, 2]},
+                "2026-11-10": {"gpt-6.1-sol": [1_000_000, 100_000, 0, 0, 2]},
+                "2026-10-15": {"gpt-6.1-sol": [1_000_000, 100_000, 0, 0, 2]},
+              },
+            }
+          }
+        }),
+        encoding="utf-8",
+      )
+      with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": tmp, "AGY_DIR": tmp}):
+        wins = mtd_spend.build_windows(date(2026, 11, 27), {}, [])
+      self.assertEqual(sorted(wins.keys()), ["1y", "30d", "6m", "7d", "mtd", "today"])
+      self.assertAlmostEqual(wins["today"]["costUsd"], 4.0)
+      self.assertAlmostEqual(wins["mtd"]["costUsd"], 8.0)
+      self.assertAlmostEqual(wins["6m"]["costUsd"], 12.0)
+      self.assertEqual(len(wins["7d"]["days"]), 7)
+      self.assertEqual(len(wins["6m"]["days"]), 26)
+
 
 if __name__ == "__main__":
   unittest.main()

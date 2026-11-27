@@ -24,6 +24,10 @@ Item {
   property var mtdData: ({})
   property int mtdRevision: 0
   property double mtdLastRunMs: 0
+  property var windowsData: null
+  property int windowsRevision: 0
+  property double windowsLastRunMs: 0
+  readonly property bool windowsLoading: windowsProcess.running
 
   readonly property string mtdScriptPath: Qt.resolvedUrl("mtd_spend.py").toString().replace(/^file:\/\//, "")
   readonly property real mtdTotalCostUsd: {
@@ -69,6 +73,39 @@ Item {
     if (force !== true && mtdLastRunMs > 0 && (Date.now() - mtdLastRunMs) < 15000) return
     mtdProcess.command = force === true ? ["python3", root.mtdScriptPath, "--force"] : ["python3", root.mtdScriptPath]
     mtdProcess.running = true
+  }
+
+  Process {
+    id: windowsProcess
+    running: false
+    command: ["python3", root.mtdScriptPath, "--windows"]
+
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        try {
+          var parsed = JSON.parse(String(text || ""))
+          if (parsed && typeof parsed === "object" && parsed.windows) {
+            root.windowsData = parsed
+            root.windowsLastRunMs = Date.now()
+            root.windowsRevision++
+          }
+        } catch (e) {
+          console.warn("agents/windows", e)
+        }
+      }
+    }
+
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if (text.trim() !== "") console.warn("agents/windows", text.trim())
+    }
+  }
+
+  function refreshWindows(force) {
+    if (windowsProcess.running || root.mtdScriptPath === "") return
+    if (force !== true && windowsLastRunMs > 0 && (Date.now() - windowsLastRunMs) < 30000) return
+    windowsProcess.running = true
   }
 
   Process {

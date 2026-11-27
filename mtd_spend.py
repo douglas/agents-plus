@@ -32,7 +32,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -742,16 +742,333 @@ def fetch_agy_session_limits(force: bool) -> list[dict[str, Any]]:
     return cached["limits"] if isinstance(cached, dict) and isinstance(cached.get("limits"), list) else []
 
 
+def _add_daily(
+  daily: dict[str, dict[str, dict[str, list[int]]]],
+  provider: str,
+  day: str,
+  model: str,
+  inp: int,
+  out: int,
+  cr: int,
+  cw: int,
+) -> None:
+  if not day or len(day) < 10:
+    return
+  day_key = day[:10]
+  by_day = daily.setdefault(provider, {})
+  by_model = by_day.setdefault(day_key, {})
+  bucket = by_model.get(model)
+  if bucket is None:
+    by_model[model] = [inp, out, cr, cw]
+  else:
+    bucket[0] += inp
+    bucket[1] += out
+    bucket[2] += cr
+    bucket[3] += cw
+
+
+def _collect_daily_all(
+  today: date,
+  warnings: list[str],
+) -> dict[str, dict[str, dict[str, list[int]]]]:
+  cutoff_day = (today - timedelta(days=365)).isoformat()
+  cutoff_ts = datetime.combine(today - timedelta(days=365), datetime.min.time()).astimezone().timestamp()
+  daily: dict[str, dict[str, dict[str, list[int]]]] = {}
+
+  # Claude
+  seen_claude: dict[str, tuple[str, str, int, int, int, int]] = {}
+  for path_str in sorted(glob.glob(str(cache_dir() / "claude-index-*.json"))):
+    data = read_json(Path(path_str))
+    if not isinstance(data, dict) or not isinstance(data.get("files"), dict):
+      continue
+    for entry in data["files"].values():
+      if not isinstance(entry, dict):
+        continue
+      for rec in entry.get("records") or []:
+        if not isinstance(rec, list) or len(rec) < 7 or not isinstance(rec[2], str):
+          continue
+        day = rec[2][:10]
+        if day < cutoff_day:
+          continue
+        rec_key = str(rec[0] or "")
+        model = str(rec[1] or "unknown")
+        inp, out, cr, cw = num(rec[3]), num(rec[4]), num(rec[5]), num(rec[6])
+        if rec_key:
+          prev = seen_claude.get(rec_key)
+          if prev is not None and out < prev[3]:
+            continue
+          seen_claude[rec_key] = (day, model, inp, out, cr, cw)
+        else:
+          seen_claude[f"anon-{len(seen_claude)}"] = (day, model, inp, out, cr, cw)
+  for day, model, inp, out, cr, cw in seen_claude.values():
+    _add_daily(daily, "claude", day, model, inp, out, cr, cw)
+
+  # Codex
+  for path_str in sorted(glob.glob(str(cache_dir() / "codex-rollouts-*.json"))):
+    data = read_json(Path(path_str))
+    if not isinstance(data, dict) or not isinstance(data.get("files"), dict):
+      continue
+    for entry in data["files"].values():
+      if not isinstance(entry, dict):
+        continue
+      if str(entry.get("provider") or "openai") not in ("", "openai"):
+        continue
+      for day, models in (entry.get("days") or {}).items():
+        day_s = str(day)[:10]
+        if day_s < cutoff_day or not isinstance(models, dict):
+          continue
+        for model, counts in models.items():
+          if not isinstance(counts, list) or len(counts) < 4:
+            continue
+          _add_daily(daily, "codex", day_s, model, num(counts[0]), num(counts[1]), num(counts[2]), num(counts[3]))
+
+  # Fireworks
+  fw_files = sorted(
+    glob.glob(str(cache_dir() / "fireworks-usage-*.json")),
+    key=lambda p: os.path.getmtime(p),
+    reverse=True,
+  )
+  for path_str in fw_files[:1]:
+    data = read_json(Path(path_str))
+    if not isinstance(data, dict):
+      continue
+    for row in data.get("serverlessCosts") or []:
+      if not isinstance(row, dict):
+        continue
+      day = row_local_day(str(row.get("startTime") or ""))
+      if not day or day < cutoff_day:
+        continue
+      model = fireworks_model_name(row)
+      prompt = num(row.get("promptTokens"))
+      cached = min(prompt, num(row.get("cachedPromptTokens")))
+      uncached = num(row.get("uncachedPromptTokens"))
+      if "uncachedPromptTokens" not in row:
+        uncached = max(0, prompt - cached)
+      out = num(row.get("completionTokens"))
+      _add_daily(daily, "fireworks", day, model, uncached, out, cached, 0)
+
+  # Antigravity (per-file cached daily splits)
+  root = Path(os.environ.get("AGY_DIR") or (Path.home() / ".gemini" / "antigravity-cli"))
+  brain = root / "brain"
+  if brain.is_dir():
+    daily_cache_path = cache_dir() / "mtd-agy-daily-cache.json"
+    raw_cache = read_json(daily_cache_path)
+    old_files = raw_cache.get("files", {}) if isinstance(raw_cache, dict) and raw_cache.get("version") == 1 else {}
+    new_files: dict[str, Any] = {}
+    dirty = False
+    for transcript in brain.glob("*/.system_generated/logs/transcript.jsonl"):
+      try:
+        st = transcript.stat()
+      except OSError:
+        continue
+      if st.st_mtime < cutoff_ts:
+        continue
+      key = str(transcript)
+      cached = old_files.get(key)
+      if (
+        isinstance(cached, dict)
+        and cached.get("mtime_ns") == st.st_mtime_ns
+        and cached.get("size") == st.st_size
+        and isinstance(cached.get("days"), dict)
+      ):
+        entry = cached
+      else:
+        file_days: dict[str, dict[str, list[int]]] = {}
+        try:
+          text = transcript.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+          continue
+        current = ""
+        for line in text.splitlines():
+          if not line.strip():
+            continue
+          try:
+            step = json.loads(line)
+          except ValueError:
+            continue
+          if not isinstance(step, dict):
+            continue
+          found = agy_step_model(step)
+          if found:
+            current = found
+          tokens = agy_step_tokens(step)
+          if not tokens or not any(tokens):
+            continue
+          day = row_local_day(str(step.get("created_at") or step.get("timestamp") or ""))
+          if not day or day < cutoff_day:
+            continue
+          by_m = file_days.setdefault(day, {})
+          m_name = current or "unknown"
+          b = by_m.get(m_name)
+          if b is None:
+            by_m[m_name] = [tokens[0], tokens[1], tokens[2], tokens[3]]
+          else:
+            b[0] += tokens[0]
+            b[1] += tokens[1]
+            b[2] += tokens[2]
+            b[3] += tokens[3]
+        entry = {"mtime_ns": st.st_mtime_ns, "size": st.st_size, "days": file_days}
+        dirty = True
+      new_files[key] = entry
+      for day, models in entry["days"].items():
+        if day < cutoff_day or not isinstance(models, dict):
+          continue
+        for m_name, c in models.items():
+          if isinstance(c, list) and len(c) >= 4:
+            _add_daily(daily, "agy", day, m_name, num(c[0]), num(c[1]), num(c[2]), num(c[3]))
+    if dirty or len(new_files) != len(old_files):
+      write_json_atomic(daily_cache_path, {"version": 1, "files": new_files})
+
+  return daily
+
+
+PROVIDER_NAMES = {
+  "claude": "Claude Code",
+  "codex": "Codex",
+  "agy": "Antigravity",
+  "fireworks": "Fireworks",
+}
+
+
+def build_window(
+  daily: dict[str, dict[str, dict[str, list[int]]]],
+  start_day: date,
+  end_day: date,
+  overrides: dict[str, tuple[float, float, float, float]],
+) -> dict[str, Any]:
+  start_iso = start_day.isoformat()
+  end_iso = end_day.isoformat()
+  span = (end_day - start_day).days
+
+  prov_totals: dict[str, list[int]] = {}
+  prov_costs: dict[str, float] = defaultdict(float)
+  model_rows: list[dict[str, Any]] = []
+  day_provider_tokens: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+
+  for prov, by_day in daily.items():
+    p_inp = p_out = p_cr = p_cw = 0
+    m_splits: dict[str, list[int]] = {}
+    for day, models in by_day.items():
+      if day < start_iso or day > end_iso:
+        continue
+      day_tok = 0
+      for model, c in models.items():
+        inp, out, cr, cw = c[0], c[1], c[2], c[3]
+        p_inp += inp
+        p_out += out
+        p_cr += cr
+        p_cw += cw
+        day_tok += inp + out + cw
+        add_split(m_splits, model, inp, out, cr, cw)
+      if day_tok > 0:
+        day_provider_tokens[day][prov] += day_tok
+    if p_inp + p_out + p_cr + p_cw <= 0:
+      continue
+    prov_totals[prov] = [p_inp, p_out, p_cr, p_cw]
+    for model, s in m_splits.items():
+      cost = token_cost(prov, model, s[0], s[1], s[2], s[3], overrides)
+      prov_costs[prov] += cost
+      model_rows.append({
+        "name": model,
+        "provider": prov,
+        "tokens": s[0] + s[1] + s[3],
+        "totalTokens": s[0] + s[1] + s[2] + s[3],
+        "costUsd": round(cost, 2),
+      })
+
+  breakdown = {
+    "input": sum(v[0] for v in prov_totals.values()),
+    "output": sum(v[1] for v in prov_totals.values()),
+    "cacheRead": sum(v[2] for v in prov_totals.values()),
+    "cacheWrite": sum(v[3] for v in prov_totals.values()),
+  }
+  denom = breakdown["input"] + breakdown["cacheRead"] + breakdown["cacheWrite"]
+  providers_list = []
+  for prov, v in prov_totals.items():
+    p_denom = v[0] + v[2] + v[3]
+    providers_list.append({
+      "id": prov,
+      "name": PROVIDER_NAMES.get(prov, prov),
+      "tokens": v[0] + v[1] + v[3],
+      "output": v[1],
+      "costUsd": round(prov_costs[prov], 2),
+      "cacheHit": (v[2] / p_denom) if p_denom > 0 else 0.0,
+      "breakdown": {"input": v[0], "output": v[1], "cacheRead": v[2], "cacheWrite": v[3]},
+    })
+  providers_list.sort(key=lambda item: (-item["costUsd"], -item["tokens"], item["id"]))
+  model_rows.sort(key=lambda item: (-item["costUsd"], -item["tokens"], item["name"]))
+
+  active_ids = sorted(prov_totals.keys())
+  days_list: list[dict[str, Any]] = []
+  if span > 0:
+    if span > 31:
+      count = (span + 1) // 7
+      first = end_day - timedelta(days=count * 7 - 1)
+      buckets = {(first + timedelta(days=i * 7)).isoformat(): dict.fromkeys(active_ids, 0) for i in range(count)}
+      for day_iso, pmap in day_provider_tokens.items():
+        d = date.fromisoformat(day_iso)
+        if d < first or d > end_day:
+          continue
+        b_iso = (first + timedelta(days=((d - first).days // 7) * 7)).isoformat()
+        if b_iso in buckets:
+          for pid, tok in pmap.items():
+            buckets[b_iso][pid] = buckets[b_iso].get(pid, 0) + tok
+      days_list = [{"date": k, "providers": buckets[k]} for k in sorted(buckets)]
+    else:
+      buckets = {(start_day + timedelta(days=i)).isoformat(): dict.fromkeys(active_ids, 0) for i in range(span + 1)}
+      for day_iso, pmap in day_provider_tokens.items():
+        if day_iso in buckets:
+          for pid, tok in pmap.items():
+            buckets[day_iso][pid] = buckets[day_iso].get(pid, 0) + tok
+      days_list = [{"date": k, "providers": buckets[k]} for k in sorted(buckets)]
+
+  return {
+    "tokens": breakdown["input"] + breakdown["output"] + breakdown["cacheWrite"],
+    "output": breakdown["output"],
+    "costUsd": round(sum(prov_costs.values()), 2),
+    "cacheHit": (breakdown["cacheRead"] / denom) if denom > 0 else 0.0,
+    "breakdown": breakdown,
+    "providers": providers_list,
+    "models": model_rows,
+    "days": days_list,
+  }
+
+
+def build_windows(today: date, overrides: dict[str, tuple[float, float, float, float]], warnings: list[str]) -> dict[str, Any]:
+  daily = _collect_daily_all(today, warnings)
+  specs = [
+    ("today", today),
+    ("mtd", today.replace(day=1)),
+    ("7d", today - timedelta(days=6)),
+    ("30d", today - timedelta(days=29)),
+    ("6m", today - timedelta(days=182)),
+    ("1y", today - timedelta(days=364)),
+  ]
+  return {name: build_window(daily, start, today, overrides) for name, start in specs}
+
+
 def main() -> None:
   parser = argparse.ArgumentParser(add_help=False)
   parser.add_argument("--force", action="store_true")
+  parser.add_argument("--windows", action="store_true")
   args, _ = parser.parse_known_args()
 
   today = date.today()
-  month_prefix = today.strftime("%Y-%m")
-  month_start = datetime(today.year, today.month, 1).astimezone().timestamp()
   overrides = load_pricing_overrides()
   warnings: list[str] = []
+
+  if args.windows:
+    payload = {
+      "updatedAtMs": int(time.time() * 1000),
+      "windows": build_windows(today, overrides, warnings),
+      "warnings": warnings,
+    }
+    json.dump(payload, sys.stdout)
+    sys.stdout.write("\n")
+    return
+
+  month_prefix = today.strftime("%Y-%m")
+  month_start = datetime(today.year, today.month, 1).astimezone().timestamp()
 
   agy_payload = collect_agy(month_prefix, month_start, overrides)
   agy_limits = fetch_agy_session_limits(args.force)
