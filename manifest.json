@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.douglas.agents-plus",
+  "name": "Agents+",
+  "version": "0.1.0",
+  "author": "Douglas Soares de Andrade",
+  "license": "MIT",
+  "description": "Enhanced Omarchy Agents bar widget with month-to-date spend estimates, per-model breakdowns, hover token tooltips, and color-coded remaining quota bars.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "activation": "on-demand",
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Agents+",
+    "description": "Month-to-date AI spend, per-model breakdowns, request counts, and color-coded remaining quota bars for Claude Code, Codex, Antigravity, Fireworks, and other Omarchy agents.",
+    "category": "AI",
+    "aliases": [
+      "agents",
+      "agents-plus",
+      "ai",
+      "spend",
+      "model-usage",
+      "tokens"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "providers": {
+        "claude": { "enabled": true },
+        "codex": { "enabled": true },
+        "grok": { "enabled": true },
+        "kimi": { "enabled": true },
+        "cursor": { "enabled": true },
+        "grokbot": { "enabled": true },
+        "copilot": { "enabled": true },
+        "muse": { "enabled": true },
+        "agy": { "enabled": true },
+        "kimchi": { "enabled": true },
+        "hermes": { "enabled": true },
+        "devin": { "enabled": true },
+        "vibe": { "enabled": true },
+        "qwen": { "enabled": true },
+        "opencode": { "enabled": true },
+        "zai": { "enabled": true },
+        "ollama": { "enabled": true },
+        "minimax": { "enabled": true },
+        "openrouter": { "enabled": true },
+        "deepseek": { "enabled": true },
+        "fireworks": { "enabled": true },
+        "synthetic": { "enabled": true },
+        "local": { "enabled": true }
+      },
+      "refreshIntervalSec": 900,
+      "maxModelsPerProvider": 6,
+      "syncMode": "Off",
+      "syncDir": "",
+      "syncFileName": "",
+      "syncDeviceId": ""
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 30,
+        "max": 3600,
+        "step": 30,
+        "defaultValue": 900
+      },
+      {
+        "key": "maxModelsPerProvider",
+        "type": "integer",
+        "label": "Models shown per provider",
+        "min": 1,
+        "max": 20,
+        "step": 1,
+        "defaultValue": 6,
+        "description": "Maximum number of models shown before collapsing the rest under a clickable '+N more models' toggle."
+      },
+      {
+        "key": "syncMode",
+        "type": "enum",
+        "label": "Synced aggregation",
+        "options": [
+          "Off",
+          "On"
+        ],
+        "defaultValue": "Off",
+        "description": "When On, write this machine's local usage snapshot and merge snapshots from other machines."
+      },
+      {
+        "key": "syncDir",
+        "type": "path",
+        "label": "Sync folder",
+        "defaultValue": "",
+        "description": "A folder synced by Syncthing, Dropbox, rsync, etc."
+      },
+      {
+        "key": "syncFileName",
+        "type": "string",
+        "label": "Snapshot file name",
+        "defaultValue": "",
+        "description": "Optional. Defaults to <hostname>.json. Use a different file name on each machine, such as laptop.json or desktop.json."
+      },
+      {
+        "key": "syncDeviceId",
+        "type": "string",
+        "label": "Device id",
+        "defaultValue": "",
+        "description": "Optional stable device name used inside synced aggregate snapshots."
+      }
+    ]
+  }
+}
