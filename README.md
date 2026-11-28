@@ -8,7 +8,8 @@ An [Omarchy](https://omarchy.org) bar widget that extends the built-in `omarchy.
 
 - **MTD spend summary:** Pinned grand total in the panel header, plus per-provider MTD totals and request counts sorted by spend.
 - **Per-model breakdown:** Top models per provider with estimated USD spend, a clickable `+N more models` toggle, and hover tooltips showing input/output/cache token splits and applied $/1M rates.
-- **Color-coded remaining quota bars:** Draining bars (green > 40%, amber 20–40%, urgent < 20%) with remaining percentages and `Refreshes in ...` countdowns — including both **Weekly** and **Five Hour** limits for Antigravity (`agy`) and **Spend limit** for Codex.
+- **Color-coded remaining quota bars:** Draining bars (green > 40%, amber 20–40%, urgent < 20%, theme-aware on light and dark surfaces) with remaining percentages and `Refreshes in ...` countdowns — including both **Weekly** and **Five Hour** limits for Antigravity (`agy`) and **Spend limit** for Codex.
+- **Multi-window Usage tab:** Switch between **Overview** and **Usage** (`Today`, `MTD`, `7D`, `30D`, `6M`, `1Y`) for provider-filtered stacked bar charts, cache-hit rates, model totals, and input/cache/output token breakdowns — computed lazily on tab open with zero background SQLite scanning.
 - **Zero LLM tokens:** Reads Omarchy's incremental local caches (`~/.cache/omarchy/agent-usage/`) and local Antigravity transcripts; never prompts any model.
 
 ## Install
@@ -115,5 +116,10 @@ Lint QML with `qs.*` mapped to Omarchy's shell:
 
 ```sh
 mkdir -p /tmp/agents-plus-lint && ln -sfn "$OMARCHY_PATH/shell" /tmp/agents-plus-lint/qs
-/usr/lib/qt6/bin/qmllint -I /tmp/agents-plus-lint Panel.qml Main.qml Agent.qml
+/usr/lib/qt6/bin/qmllint -I /tmp/agents-plus-lint Panel.qml Main.qml Agent.qml UsageTab.qml
 ```
+
+## Credits
+
+- Built on Omarchy's built-in [`omarchy.agents`](https://github.com/basecamp/omarchy) widget (MIT).
+- The multi-window **Usage** tab design is inspired by Nejc's [`omarchy-ai-usage`](https://github.com/nejcm/omarchy-ai-usage) plugin (MIT).

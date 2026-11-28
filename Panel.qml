@@ -2164,9 +2164,12 @@ Panel {
     readonly property real usedFrac: window ? root.clamp(Number(window.percent || 0), 0, 1) : 0
     readonly property real remainingFrac: root.clamp(1.0 - usedFrac, 0, 1)
     readonly property real resetMs: root.resetMsFor(window)
+    readonly property bool lightSurface: root.colorLuminance(root.surface) >= 0.5
     readonly property color statusColor: remainingFrac < 0.2
       ? root.urgent
-      : (remainingFrac < 0.4 ? "#f9e2af" : "#a6e3a1")
+      : (remainingFrac < 0.4
+        ? (lightSurface ? "#b45309" : "#f9e2af")
+        : (lightSurface ? "#15803d" : "#a6e3a1"))
     readonly property string headingText: {
       if (!window) return ""
       var t = String(window.title || "")

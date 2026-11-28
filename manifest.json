@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "author": "Douglas Soares de Andrade",
   "license": "MIT",
-  "description": "Enhanced Omarchy Agents bar widget with month-to-date spend estimates, per-model breakdowns, hover token tooltips, and color-coded remaining quota bars.",
+  "description": "Enhanced Omarchy Agents bar widget with month-to-date spend estimates, per-model breakdowns, color-coded remaining quota bars, and a multi-window Usage analytics tab.",
   "kinds": [
     "bar-widget"
   ],

@@ -590,7 +590,10 @@ def cloud_code_post(endpoint: str, token: str, body: dict[str, Any]) -> Any:
     },
   )
   with urllib.request.urlopen(req, timeout=6) as resp:
-    return json.loads(resp.read().decode("utf-8"))
+    raw = resp.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+      raise ValueError("response too large")
+    return json.loads(raw.decode("utf-8"))
 
 
 def find_agy_binary() -> str:
