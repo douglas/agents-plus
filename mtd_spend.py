@@ -3,8 +3,9 @@
 
 Reads Omarchy's already-maintained incremental usage caches for Claude, Codex,
 and Fireworks, plus an incremental per-file cache of current-month Antigravity
-transcripts, and prints one compact JSON payload to stdout. Zero CLI
-subprocesses and zero network calls.
+transcripts, and prints one compact JSON payload to stdout. Uses `agy -p /usage`
+(at most once every 5 minutes, cached) with a fixed HTTPS Cloud Code fallback
+to read Antigravity quota limits.
 
 Optional user pricing overrides (USD per 1M tokens) can be placed in:
   ~/.config/omarchy/agents/pricing.json
@@ -577,9 +578,7 @@ def agy_access_token() -> str:
 
 
 def cloud_code_post(endpoint: str, token: str, body: dict[str, Any]) -> Any:
-  base = (os.environ.get("CLOUD_CODE_URL") or CLOUD_CODE_URL).rstrip("/")
-  if not base.startswith("https://"):
-    base = CLOUD_CODE_URL
+  base = CLOUD_CODE_URL.rstrip("/")
   req = urllib.request.Request(
     f"{base}/v1internal:{endpoint}",
     data=json.dumps(body).encode("utf-8"),
