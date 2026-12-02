@@ -494,6 +494,10 @@ Item {
   property bool syncRequestedWhileRunning: false
   property string syncStatusText: ""
   property double aggregateUpdatedAtMs: aggregateData && aggregateData.updatedAtMs ? Number(aggregateData.updatedAtMs) : 0
+  readonly property int syncMaxFiles: 64
+  readonly property int syncMaxFileBytes: 262144
+  readonly property int syncMaxTotalBytes: 2097152
+  readonly property int syncMaxEntries: 256
 
   onSyncEnabledChanged: syncSettingsChanged()
   onSyncDirChanged: syncSettingsChanged()
@@ -615,8 +619,34 @@ Item {
       finishSyncRun()
       return
     }
-    var script = "dir=$0; [[ -d \"$dir\" ]] || exit 0; shopt -s nullglob; for f in \"$dir\"/*.json; do [[ -f \"$f\" ]] || continue; printf '===%s===\\n' \"$f\"; cat \"$f\"; printf '\\n=== EOM ===\\n'; done"
-    syncScanProcess.command = ["bash", "-c", script, root.syncEffectiveDir]
+    var script = [
+      "dir=$0; max_files=$1; max_file_bytes=$2; max_total_bytes=$3; max_entries=$4;",
+      "[[ -d \"$dir\" ]] || exit 0;",
+      "shopt -s nullglob;",
+      "seen=0; count=0; total_bytes=0; read_cap=$((max_file_bytes + 1));",
+      "for f in \"$dir\"/*.json; do",
+      "  seen=$((seen + 1));",
+      "  if (( seen > max_entries )); then printf 'Sync entry limit reached (%s); stopping scan\\n' \"$max_entries\" >&2; break; fi;",
+      "  [[ -f \"$f\" && ! -L \"$f\" ]] || continue;",
+      "  size=$(stat -c %s -- \"$f\" 2>/dev/null) || continue;",
+      "  [[ \"$size\" =~ ^[0-9]+$ ]] || continue;",
+      "  if (( size > max_file_bytes )); then printf 'Skipping oversized snapshot %s (%s > %s bytes)\\n' \"$f\" \"$size\" \"$max_file_bytes\" >&2; continue; fi;",
+      "  if (( count >= max_files )); then printf 'Sync file limit reached (%s); skipping remaining snapshots\\n' \"$max_files\" >&2; break; fi;",
+      "  if (( total_bytes + size > max_total_bytes )); then printf 'Sync aggregate byte limit reached (%s); skipping remaining snapshots\\n' \"$max_total_bytes\" >&2; break; fi;",
+      "  count=$((count + 1)); total_bytes=$((total_bytes + size));",
+      "  printf '===%s===\\n' \"$f\";",
+      "  head -c \"$read_cap\" -- \"$f\";",
+      "  printf '\\n=== EOM ===\\n';",
+      "done"
+    ].join(" ")
+    syncScanProcess.command = [
+      "bash", "-c", script,
+      root.syncEffectiveDir,
+      String(root.syncMaxFiles),
+      String(root.syncMaxFileBytes),
+      String(root.syncMaxTotalBytes),
+      String(root.syncMaxEntries)
+    ]
     syncScanProcess.running = true
   }
 
@@ -655,22 +685,44 @@ Item {
   }
 
   function parseSyncScanOutput(output) {
-    var lines = String(output || "").split("\n")
+    var text = String(output || "")
+    var maxStreamChars = syncMaxTotalBytes + syncMaxFiles * 512
+    if (text.length > maxStreamChars) {
+      console.warn("agents/sync", "Ignoring oversized sync scan output", text.length)
+      return
+    }
+    var lines = text.split("\n")
     var snapshots = []
     var currentPath = ""
     var currentJson = []
+    var currentChars = 0
+    var currentOversized = false
+    var totalParsedChars = 0
 
     function flush() {
       if (currentPath === "") return
-      var raw = currentJson.join("\n").trim()
-      try {
-        var parsed = JSON.parse(raw)
-        if (parsed && parsed.providers) snapshots.push(parsed)
-      } catch (e) {
-        console.warn("agents/sync", "Ignoring bad snapshot", currentPath, e)
+      var raw = currentOversized ? "" : currentJson.join("\n").trim()
+      if (currentOversized || raw.length > syncMaxFileBytes) {
+        console.warn("agents/sync", "Ignoring oversized snapshot", currentPath, currentChars)
+      } else if (snapshots.length >= syncMaxFiles) {
+        console.warn("agents/sync", "Ignoring snapshot past file limit", currentPath)
+      } else if (totalParsedChars + raw.length > syncMaxTotalBytes) {
+        console.warn("agents/sync", "Ignoring snapshot past aggregate limit", currentPath)
+      } else if (raw !== "") {
+        try {
+          var parsed = JSON.parse(raw)
+          if (parsed && typeof parsed === "object" && parsed.providers && typeof parsed.providers === "object") {
+            snapshots.push(parsed)
+            totalParsedChars += raw.length
+          }
+        } catch (e) {
+          console.warn("agents/sync", "Ignoring bad snapshot", currentPath, e)
+        }
       }
       currentPath = ""
       currentJson = []
+      currentChars = 0
+      currentOversized = false
     }
 
     for (var i = 0; i < lines.length; i++) {
@@ -678,15 +730,27 @@ Item {
       var start = line.match(/^===(.+)===$/)
       if (start && line !== "=== EOM ===") {
         flush()
+        if (snapshots.length >= syncMaxFiles) break
         currentPath = start[1]
         currentJson = []
+        currentChars = 0
+        currentOversized = false
         continue
       }
       if (line === "=== EOM ===") {
         flush()
+        if (snapshots.length >= syncMaxFiles) break
         continue
       }
-      if (currentPath !== "") currentJson.push(line)
+      if (currentPath !== "" && !currentOversized) {
+        currentChars += line.length + 1
+        if (currentChars > syncMaxFileBytes + 1) {
+          currentOversized = true
+          currentJson = []
+        } else {
+          currentJson.push(line)
+        }
+      }
     }
     flush()
 

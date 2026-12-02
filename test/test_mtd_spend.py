@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -163,6 +164,71 @@ class TestMtdSpend(unittest.TestCase):
       self.assertAlmostEqual(wins["6m"]["costUsd"], 12.0)
       self.assertEqual(len(wins["7d"]["days"]), 7)
       self.assertEqual(len(wins["6m"]["days"]), 26)
+
+  def test_sync_scan_enforces_size_and_count_limits(self) -> None:
+    main_qml = (REPO_ROOT / "Main.qml").read_text(encoding="utf-8")
+    match = re.search(
+      r"function startSyncScan\(\)\s*\{.*?var script = \[(.*?)\]\.join\(\" \"\)",
+      main_qml,
+      flags=re.S,
+    )
+    self.assertIsNotNone(match, "startSyncScan script block not found in Main.qml")
+    parts = [json.loads(line) for line in re.findall(r'"(?:\\.|[^"\\])*"', match.group(1))]
+    script = " ".join(parts)
+
+    def run_scan(sync_dir: Path, max_files: int, max_file_bytes: int, max_total_bytes: int, max_entries: int):
+      return subprocess.run(
+        [
+          "bash", "-c", script,
+          str(sync_dir),
+          str(max_files),
+          str(max_file_bytes),
+          str(max_total_bytes),
+          str(max_entries),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+      )
+
+    # 1. Per-file size limit and symlink rejection
+    with tempfile.TemporaryDirectory() as tmp:
+      d = Path(tmp)
+      (d / "a-ok.json").write_text('{"deviceId":"a","providers":{}}', encoding="utf-8")
+      (d / "b-big.json").write_text("x" * 200, encoding="utf-8")
+      (d / "c-link.json").symlink_to(d / "a-ok.json")
+      res = run_scan(d, max_files=10, max_file_bytes=100, max_total_bytes=1000, max_entries=50)
+      self.assertIn("a-ok.json", res.stdout)
+      self.assertNotIn("b-big.json", res.stdout)
+      self.assertNotIn("c-link.json", res.stdout)
+      self.assertIn("Skipping oversized snapshot", res.stderr)
+
+    # 2. File-count limit
+    with tempfile.TemporaryDirectory() as tmp:
+      d = Path(tmp)
+      for i in range(5):
+        (d / f"dev-{i}.json").write_text('{"providers":{}}', encoding="utf-8")
+      res = run_scan(d, max_files=2, max_file_bytes=100, max_total_bytes=1000, max_entries=50)
+      self.assertEqual(res.stdout.count("=== EOM ==="), 2)
+      self.assertIn("Sync file limit reached", res.stderr)
+
+    # 3. Aggregate byte limit
+    with tempfile.TemporaryDirectory() as tmp:
+      d = Path(tmp)
+      for i in range(4):
+        (d / f"dev-{i}.json").write_text("{" + " " * 38 + "}", encoding="utf-8")  # 40 bytes each
+      res = run_scan(d, max_files=10, max_file_bytes=100, max_total_bytes=90, max_entries=50)
+      self.assertEqual(res.stdout.count("=== EOM ==="), 2)
+      self.assertIn("Sync aggregate byte limit reached", res.stderr)
+
+    # 4. Entry-count limit with many oversized files
+    with tempfile.TemporaryDirectory() as tmp:
+      d = Path(tmp)
+      for i in range(6):
+        (d / f"big-{i}.json").write_text("x" * 200, encoding="utf-8")
+      res = run_scan(d, max_files=10, max_file_bytes=100, max_total_bytes=1000, max_entries=3)
+      self.assertEqual(res.stdout, "")
+      self.assertIn("Sync entry limit reached", res.stderr)
 
 
 if __name__ == "__main__":
